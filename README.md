@@ -1,6 +1,6 @@
 # Rapid CounterPoint API
 
-**Updated November 26th 2026**
+**Updated December 1st, 2026**
 
 The Rapid POS CounterPoint API provides access to your NCR CounterPoint retail management system data through a REST API. This API enables integration with mobile applications, third-party systems, and custom solutions.
 
@@ -368,7 +368,8 @@ CounterPoint only creates a status row for **orders and layaways**. Quotes, hold
 
 ### Custom Fields
 
-- Custom fields added to the standard CounterPoint document tables come back in the `CustomFields` section of the `_EXT` objects (for example, `PS_DOC_HDR_EXT.CustomFields` and `PS_DOC_LIN_EXT.CustomFields`). This applies to both open documents and completed tickets.
+- Custom fields added to the standard CounterPoint document tables come back in the `CustomFields` section of the `_EXT` objects on open documents (`GET /Documents`), for example `PS_DOC_HDR_EXT.CustomFields` and `PS_DOC_LIN_EXT.CustomFields`.
+- `GET /DocumentHistory` does **not** return `CustomFields`. Its `_EXT` objects (`PS_TKT_HIST_EXT` and `PS_TKT_HIST_LIN_EXT`) carry only their key columns.
 - Separate custom tables (tables starting with `USER_`) are **not** returned by the API.
 - Profile fields (`PS_DOC_HDR_PROF` on open documents, `PS_TKT_HIST_PROF` on completed tickets) are stored in a separate, optional record. If nothing has been entered in them, the record doesn't exist and the API returns an empty result (`[]`). This is expected, not an error.
 
