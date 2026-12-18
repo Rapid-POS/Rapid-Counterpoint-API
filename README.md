@@ -1,6 +1,6 @@
 # Rapid CounterPoint API
 
-**Updated December 1st, 2026**
+**Updated December 18th, 2026**
 
 The Rapid POS CounterPoint API provides access to your NCR CounterPoint retail management system data through a REST API. This API enables integration with mobile applications, third-party systems, and custom solutions.
 
@@ -8,7 +8,7 @@ The Rapid POS CounterPoint API provides access to your NCR CounterPoint retail m
 
 ## Overview
 
-The Rapid CounterPoint API exposes your NCR CounterPoint data through a standard REST interface. External systems can read items, customers, documents, inventory, and purchasing data, and can create and update items and documents. See [What the API Can and Can't Do](#what-the-api-can-and-cant-do) for the full list. All endpoints require both an API key and valid CounterPoint user credentials.
+The Rapid CounterPoint API exposes your NCR CounterPoint data through a standard REST interface. External systems can read items, customers, documents, inventory, and purchasing data, and can create and update items, customers, documents, prices, costs, and inventory adjustments. See [What the API Can and Can't Do](#what-the-api-can-and-cant-do) for the full list. All endpoints require both an API key and valid CounterPoint user credentials.
 
 **Minimum System Requirements:**
 
@@ -118,6 +118,10 @@ curl -X GET "https://rapid.cpapi.com/Items" \
 
 [Click here to start a support ticket to obtain your API key](mailto:support@rapidpos.com)
 
+### Permissions
+
+The API key and the CounterPoint user's security do not limit which endpoints a connection can use. Any connection with a valid key and login can call every read and write endpoint. Control access by who you give the API key and CounterPoint login to, for example by giving a developer a login for your practice company only. If you need writes limited to specific areas (documents, prices, inventory), contact Rapid Support for a quote.
+
 ---
 
 ## Section 2: Connection URLs and Environments
@@ -135,7 +139,7 @@ If a cloud-based integration can't connect using a `server-name:port` address, i
 
 ### Practice vs. Live Companies
 
-Your practice and live companies use the **same API URL and the same API key**. The company is chosen when you request your token:
+Your practice and live companies use the **same API URL and the same API key**. There's no practice-only key. The company is chosen when you request your token:
 
 - Practice: `{PracticeCompanyAlias}.{UserId}`
 - Live: `{LiveCompanyAlias}.{UserId}`
@@ -143,6 +147,8 @@ Your practice and live companies use the **same API URL and the same API key**. 
 Every call made with that token runs against that company. There's no separate address or parameter on individual calls. To switch companies, request a new token with the other company alias.
 
 > **Tip:** Keep a separate token or configuration for each environment so test traffic never reaches your live company by mistake.
+
+One API install serves both companies, so an API update or fix applies to live and practice at the same time. You can test a change in your practice company as soon as it's released. Your practice company can be refreshed from live on request, or on a schedule. Contact Rapid Support to set this up.
 
 ### Multi-Site
 
@@ -161,11 +167,13 @@ Most list endpoints support pagination to manage large result sets efficiently.
 | Parameter | Type | Description |
 |---|---|---|
 | `Page` | integer (optional) | Page number (1-based indexing). Default: 1 |
-| `PageSize` | integer (optional) | Records per page. Default: 50, Maximum: 250. The maximum can be changed per installation by the `ApiSettings` `MaxRows` setting. A larger value is reduced to the maximum. |
+| `PageSize` | integer (optional) | Records per page. Default: 50. Maximum: 250. The maximum is a per-installation setting (`ApiSettings.MaxRows`). A request larger than the maximum is not rejected. It is reduced to the maximum, so `PageSize=500` returns 250 records. Use `Page` to read the remaining records. |
 | `StartDate` | datetime (optional) | Filter from this date/time. The field filtered depends on the endpoint. See [About Date Filters](#about-date-filters). Format: ISO 8601 or YYYY-MM-DD |
 | `EndDate` | datetime (optional) | Filter to this date/time. The field filtered depends on the endpoint. See [About Date Filters](#about-date-filters). Format: ISO 8601 or YYYY-MM-DD |
-| `Include` | boolean (optional) | Include related data (e.g. barcodes, grid dimensions, document status). Default: false |
+| `Include` | boolean (optional) | Include related data (e.g. barcodes, grid dimensions, document status). Default: false. `GET /Items` (the list) ignores it and always returns barcodes, inventory, and prices on every item |
 | `Keyword` | string (optional) | Search term for filtering results using CounterPoint Data Dictionary fields |
+
+There's no call-rate limit on the API. For large lists, such as a full item catalog, page through at the maximum page size, and use the date filter to pull only what changed since your last sync instead of the full list every time.
 
 ### About Date Filters
 
@@ -253,19 +261,25 @@ while (hasMoreData) {
 
 | Area | Read | Create / Update |
 |---|---|---|
-| Items | Yes | Yes |
-| Customers | Yes | No |
-| Documents (tickets, sales orders) | Yes | Create |
+| Items | Yes | Yes, one at a time or up to 500 per call |
+| Item prices | Yes | Yes, one at a time or up to 500 per call |
+| Calculated (selling) price | Yes | — |
+| Item costs (last cost and standard cost, per location) | Yes | Yes, one item and location per call. Average cost can't be set |
+| Customers | Yes | Yes, one at a time or up to 500 per call |
+| Documents (tickets, orders, holds, quotes) | Yes | Create |
+| Layaways | Yes | Create is not working yet (fix in progress) |
 | Completed tickets (history) | Yes | No |
-| Inventory and pricing | Yes | No |
+| Inventory quantities | Yes | Through inventory adjustments |
+| Inventory adjustments | Yes (history) | Create |
 | Stores and stations | Yes | No |
 | Vendors | Yes | No |
 | Item reference lists (units, categories, tax categories, account codes, mix-and-match codes) | Yes | No |
-| Inventory adjustments (history) | Yes | No |
 | Purchase requests | — | Create |
 | Purchase orders | Open POs only | No |
-| Receivings | Yes | No |
+| Receivings | Yes | No. Receivers are posted in CounterPoint |
 | Inventory transfers (history) | Yes | No |
+| Converting a quote into an order or layaway | — | Not supported |
+| Voiding or deleting a document | — | Not supported |
 | Adding a payment to an existing open document | — | Not supported |
 | Vouchers / accounts payable | — | Not supported (CounterPoint has no AP module) |
 | Landed cost | — | Not supported |
@@ -280,9 +294,18 @@ Need something that isn't supported? Contact Rapid Support to request an enhance
 | GET | `/Items` | Get all items with pagination |
 | GET | `/Items/{itemNo}` | Get specific item |
 | POST | `/Items` | Create new item |
+| PUT | `/Items` | Create or update items in bulk, up to 500 per call |
 | PUT | `/Items/{itemNo}` | Update item |
+| GET | `/Items/{itemNo}/Inventory/{locationId}` | Get inventory for one item at one location |
+| PATCH | `/Items/{itemNo}/Inventory/{locationId}` | Update one inventory record, including cost (returns 202). See [Updating Item Cost](#updating-item-cost) |
+| PUT | `/Items/{itemNo}/Inventory/{locationId}` | Update or create inventory records for that one item and location (up to 500 records) |
+| GET | `/Items/{itemNo}/CalculatedPrice` | Calculate the selling price (read-only). See [Calculated Price](#calculated-price) |
+| GET | `/Items/{itemNo}/Prices` | Get the item's price records |
+| PATCH / POST | `/Items/{itemNo}/Prices` | Update one price record. Send the full price row, including `PRC_1` |
+| PUT | `/Items/{itemNo}/Prices` | Update or create price records (up to 500 records) |
 | GET | `/ItemUnits` | Get units of measure |
 | GET | `/ItemCategories` | Get item categories |
+| GET | `/ItemCategories/{categoryCode}/SubCategories` | Get the subcategories for a category |
 | GET | `/ItemTaxCategories` | Get item tax categories |
 | GET | `/ItemAccountCodes` | Get item account codes |
 | GET | `/ItemMixMatchCodes` | Get mix-and-match codes |
@@ -293,6 +316,10 @@ Need something that isn't supported? Contact Rapid Support to request an enhance
 |---|---|---|
 | GET | `/Customers` | Get all customers with pagination |
 | GET | `/Customers/{customerNo}` | Get specific customer |
+| POST | `/Customers?workgroupId={workgroupId}` | Create a customer. See [Creating Customers](#creating-customers) |
+| PATCH | `/Customers/{CustNo}` | Update one customer |
+| PUT | `/Customers` | Update or create customers (up to 500 records) |
+| PUT | `/2.0/Customers` | Same as above, with a per-customer result. See [Updating Customers](#updating-customers) |
 
 ### Documents (Orders, Tickets, etc.)
 
@@ -300,7 +327,8 @@ Need something that isn't supported? Contact Rapid Support to request an enhance
 |---|---|---|
 | GET | `/Documents` | Get open documents with filtering and pagination |
 | GET | `/Documents/{docId}` | Get specific open document |
-| POST | `/Documents` | Create new document |
+| POST | `/Documents` | Create new document. See [Document Types](#document-types) |
+| PUT | `/DocumentsOM` | Update status and quantities on an existing document. Totals are not recalculated |
 | GET | `/DocumentHistory` | Get completed tickets. Always send `StartDate` and `EndDate` (filters on ticket date) |
 
 ### Inventory
@@ -309,8 +337,9 @@ Need something that isn't supported? Contact Rapid Support to request an enhance
 |---|---|---|
 | GET | `/ItemInventory` | Get inventory levels with pagination |
 | GET | `/ItemPrices` | Get pricing information |
-| GET | `/TransferHistory` | Get received (posted) inventory transfers, filtered by event date. Send `StartDate` and `EndDate`; with no dates, the range defaults to the current moment and typically returns nothing |
+| POST | `/InventoryAdjustments` | Change stock quantities by posting an inventory adjustment. Each adjustment needs a reason code |
 | GET | `/InventoryAdjustmentHistory` | Get inventory adjustment history, filtered by event date |
+| GET | `/TransferHistory` | Get received (posted) inventory transfers, filtered by event date. Send `StartDate` and `EndDate`; with no dates, the range defaults to the current moment and typically returns nothing |
 
 ### Stores
 
@@ -325,7 +354,7 @@ Need something that isn't supported? Contact Rapid Support to request an enhance
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/PurchaseOrders` | Get open purchase orders with pagination. Only POs with open lines are returned; fully received POs are not |
-| GET | `/Receivings` | Get receiving documents |
+| GET | `/Receivings` | Get receiving documents. Accepts `Page`, `PageSize`, `WorkgroupId`, `Keyword` and `Include` only |
 | POST | `/PurchaseRequests?workgroupId={workgroupId}` | Create purchase requests (send a list) |
 | POST | `/PurchaseRequests/Validate` | Check a purchase request without creating it |
 
@@ -337,9 +366,103 @@ Need something that isn't supported? Contact Rapid Support to request an enhance
 |---|---|---|
 | GET | `/Vendors` | Get vendors |
 
+### Updating Item Cost
+
+Item cost is stored on the inventory record of an item at a location. Use `PATCH /Items/{itemNo}/Inventory/{locationId}` with the fields to change.
+
+```json
+{
+  "ITEM_NO": "10000",
+  "LOC_ID": "27",
+  "LST_COST": 3.11,
+  "STD_COST": 4.22
+}
+```
+
+- Only `LST_COST` (last cost) and `STD_COST` (standard cost) are saved. `AVG_COST` and `LST_AVG_COST` (average cost) are accepted but ignored. Counterpoint calculates average cost, and it can't be set through the API.
+- A field that is left out keeps its current value.
+- `PUT` takes a list, but every record in the list is applied to the one item and location in the address. The body's `ITEM_NO` and `LOC_ID` are required, but the address decides which record is changed. It is not a way to update many items or locations. To change the cost of many items, send one `PATCH` per item and location.
+- A `PUT` list over 500 records is rejected with HTTP 500 ("The maximum number of items that can be updated at once is 500") and nothing is saved.
+
+### Calculated Price
+
+`GET /Items/{itemNo}/CalculatedPrice` returns the price Counterpoint would charge. It does not change any price.
+
+| Parameter | Description |
+|---|---|
+| `storeId` | Required. The store the sale is made in. An unknown store returns 404. |
+| `qty` | Quantity. Default: 1. |
+| `unit` | Selling unit. Use an alternate unit of the item (for example `12 Case`) to price by that unit. The price is the stock price multiplied by the units in the alternate unit. An unknown unit is not rejected. The stock unit price is returned. |
+| `custNo` | Customer number. Price rules that apply to that customer are applied. An unknown customer is not rejected. The normal price is returned. |
+| `dim1`, `dim2`, `dim3` | Grid dimensions. These do not select a dimension price. The price starts from the item's own price, and dimensions only matter to price rules that filter on them. |
+| `promoCode` | Requires a custom stored procedure, `USER_SP_GET_PRICE_BY_PROMO_COD`, that is not part of the standard install. Without it the call fails with HTTP 500. Leave `promoCode` out unless that procedure has been created. |
+
+Example: `GET /Items/10000/CalculatedPrice?qty=2&storeId=01`
+
+```json
+{ "UnitPrice": 2.5, "ExtPrice": 5.0, "Quantity": 2 }
+```
+
+To change prices, use `PATCH` or `POST /Items/{itemNo}/Prices`. Sending a price for a dimension that has no price row does not create a row. The call returns 202 and changes the item's own price instead.
+
+### Creating Customers
+
+- Send `workgroupId` in the query. Each workgroup in CounterPoint can point to a **template customer** that new customers are copied from. If the workgroup names a template customer that doesn't exist, the call fails with "Object reference not set to an instance of an object." Create the template customer, or clear the template on the workgroup, in CounterPoint.
+- The smallest working body is `{"CUST_NAM_TYP":"P","FST_NAM":"First","LST_NAM":"Last"}`.
+- `CustomFields` must be sent as an object (`{}`), not a list. A list returns HTTP 400.
+- A successful call returns HTTP 201 with the full customer, including the new `CUST_NO`. Read the number from the response body. The `Location` header shows "(AUTO-ASSIGN)" instead of the number.
+
+### Updating Customers
+
+**One customer:** `PATCH /Customers/{CustNo}` with the fields to change.
+
+```json
+{ "CUST_NO": "00-10000", "ADRS_1": "1234 My Drive" }
+```
+
+**Many customers:** `PUT /Customers` with a list (up to 500 records; the limit is the `MaxCustomerUpsertSize` setting and can differ per installation). A list over the limit is rejected with HTTP 500 and nothing is saved.
+
+- `PUT` creates a customer when the `CUST_NO` does not exist. A mistyped `CUST_NO` creates a new customer instead of failing.
+- Version 1 stops the whole call with HTTP 500 at the first bad record.
+
+**Version 2.0:** `PUT /2.0/Customers`. Sending only the header `x-api-version: 2.0` to `/Customers` does not select it and runs version 1. Version 2.0 processes every record and returns an object:
+
+```json
+{
+  "ErrorCode": "ERROR_INVALID_DATA",
+  "ERROR_DESCRIPTION": ["Customer No: V2-FAIL-1 Error: Terms code is required for A/R customers."],
+  "Data": [ { "CUST_NO": "00-10000" } ]
+}
+```
+
+- `ErrorCode` is `SUCCESS` when every record was saved.
+- Failed records are listed in the messages and are not created. Saved records are in `Data`.
+- A partial failure still returns HTTP 200, so always check `ErrorCode`.
+
 ---
 
 ## Section 5: Working with Orders
+
+### Document Types
+
+`POST /Documents` creates the document type you send in `DOC_TYP`:
+
+| DOC_TYP | Creates |
+|---|---|
+| `T` | Ticket |
+| `O` | Order |
+| `H` | Hold |
+| `Q` | Quote |
+| `L` | Layaway. Not working yet; a fix is in progress. Don't create layaways through the API until it's released |
+
+Orders, holds, and quotes stay open in CounterPoint, so staff can review and finalize them there.
+
+- **Converting a quote:** there's no call that converts a quote into an order or layaway. Read the quote with `GET /Documents/{docId}` and post a new order with the same lines. The original quote stays open and needs to be removed in CounterPoint.
+- **Misc charges:** misc charges (such as shipping or a fuel charge) save on tickets and orders, but not on quotes or holds.
+- **Voiding or deleting:** there's no API route to void or delete a document. Remove test documents in CounterPoint.
+- **Prices:** price rules aren't applied when a document is created, so send the price on each line. `GET /Items/{itemNo}/CalculatedPrice` returns the rule price to send. See [Calculated Price](#calculated-price).
+- **Batch:** `BAT_ID` in the request isn't used. The API uses the user's batch, then the workgroup's, then `DEFAULT`. To use a dedicated batch, assign one to the API user in CounterPoint.
+- **Sales rep:** `SLS_REP` defaults to the API user when it's left out. You can send a valid `SLS_REP`, but it can't be blank.
 
 ### Orders vs. Layaways
 
@@ -378,46 +501,50 @@ CounterPoint only creates a status row for **orders and layaways**. Quotes, hold
 The API doesn't support idempotency keys, so a retried `POST /Documents` can create a duplicate. To prevent this:
 
 1. Put a unique ID from your system in the `REF` field of every document you create.
-2. Log the `REF`, the request time, and the response for every call.
+2. Log the `REF`, the request time, and the response for every call. The API doesn't keep its own change log.
 3. If a request times out, **don't resend it right away.** Query `GET /Documents` for a short window around the send time and check for your `REF` value. Only retry if it isn't there.
 
 ### Tax
 
-The API **does not calculate tax.** It saves the tax amounts you send. Every order that carries tax needs both of these:
+The API **does not calculate tax.** It saves the tax amounts you send. Every document that carries tax needs both a `PS_TAX` block and exactly one `PS_DOC_TAX` row, matched to the document type:
 
-| Block | Fields | What it does |
+| Document | `PS_DOC_TAX` row | `PS_TAX` fields |
 |---|---|---|
-| `PS_TAX` | `ORD_TAX_AMT`, `ORD_NORM_TAX_AMT` | Sets the tax override flag |
-| `PS_DOC_TAX` (one row, `TAX_DOC_PART` = `O`) | `TAX_AMT`, `NORM_TAX_AMT`, `AUTH_COD`, `RUL_COD` | Sets the tax amount stored on the order |
+| Order | `TAX_DOC_PART` = `O`, with `TAX_AMT`, `NORM_TAX_AMT`, `AUTH_COD`, `RUL_COD` | `ORD_TAX_AMT`, `ORD_NORM_TAX_AMT` |
+| Ticket | `TAX_DOC_PART` = `S`, with `TAX_AMT`, `NORM_TAX_AMT`, `AUTH_COD`, `RUL_COD` | `SAL_TAX_AMT`, `SAL_NORM_TAX_AMT` |
 
-- If the `PS_DOC_TAX` row is missing, the order saves with zero tax and the total won't include tax.
-- If `PS_TAX` is missing, the tax saves but the order isn't flagged as an override.
-- Send **exactly one** order tax row carrying the full order tax. If you send several, only the first row's amount is stored as the tax, but the total adds all of them.
+`PS_DOC_TAX` sets the tax amount stored on the document. `PS_TAX` sets the tax override flag. `PS_TAX` is request-only: it doesn't come back as its own key in responses. The tax shows in `PS_DOC_TAX` and the header totals.
+
+- If the `PS_DOC_TAX` row is missing, the document saves with zero tax and the total won't include tax.
+- If `PS_TAX` is missing, the tax amount in the totals shows 0 even though the total includes the tax.
+- Send **exactly one** tax row for the document's part. If you send several, only the first row's amount is stored as the tax, but the total adds all of them.
+- A `PS_DOC_TAX` list with no row for the document's part returns HTTP 500.
 - Put the tax code in `TAX_COD` and the override reason in `TAX_OVRD_REAS` on the document header.
 
 **Tax override flag:**
 
-- Charged tax (`ORD_TAX_AMT`) equals normal tax (`ORD_NORM_TAX_AMT`): no override.
+- Charged tax equals normal tax: no override.
 - Any difference, including a charged tax of 0: amount override (`A`).
-- Exempt (`E`) is not stored for orders created through the API.
+- Exempt (`E`) is not stored for documents created through the API.
 
-**Example:** charged tax of 10.00 with normal tax of 0.00 on a 100.00 subtotal. Send `ORD_TAX_AMT` 10 / `ORD_NORM_TAX_AMT` 0 in `PS_TAX`, and `TAX_AMT` 10 / `NORM_TAX_AMT` 0 on the order tax row. The order is stored with tax 10.00, total 110.00, override `A`.
+**Example:** an order with charged tax of 10.00 and normal tax of 0.00 on a 100.00 subtotal. Send `ORD_TAX_AMT` 10 / `ORD_NORM_TAX_AMT` 0 in `PS_TAX`, and `TAX_AMT` 10 / `NORM_TAX_AMT` 0 on the order tax row. The order is stored with tax 10.00, total 110.00, override `A`.
 
-**Don't send a totals block.** The API builds the document totals itself, and sending them causes a duplicate-key error.
+**Don't send a totals block.** The API builds the document totals itself, and sending them causes an error.
 
-**Line-level tax:** neither the API nor CounterPoint splits the order tax across lines. `TAX_AMT_ALLOC` and `NORM_TAX_AMT_ALLOC` are saved as sent and stay 0 if you leave them out. They don't change the order tax or total, but line-level reports use them, so we recommend allocating the tax proportionally on your side. For example, 10.00 of tax over lines of 60.00 and 40.00 would be 6.00 and 4.00, with any rounding remainder on the last line.
+**Line-level tax:** neither the API nor CounterPoint splits the tax across lines. `TAX_AMT_ALLOC` and `NORM_TAX_AMT_ALLOC` are saved as sent and stay 0 if you leave them out. They don't change the document tax or total, but line-level reports use them, so we recommend allocating the tax proportionally on your side. For example, 10.00 of tax over lines of 60.00 and 40.00 would be 6.00 and 4.00, with any rounding remainder on the last line.
 
-**Line taxable flags:** if a line's `IS_TXBL` is different from its `NORM_IS_TXBL`, the order totals count that line as overridden.
+**Line taxable flags:** if a line's `IS_TXBL` is different from its `NORM_IS_TXBL`, the document totals count that line as overridden.
 
 ### Payments and Deposit Tickets
 
 - Payments are included on a new document in `PS_DOC_PMT`. Adding a payment to an existing open order or layaway isn't currently supported.
 - When an order includes a payment, the API creates the deposit ticket automatically. You don't need to send anything ticket-specific. The tax code and override reason are copied to the deposit ticket, all tax stays on the order, and the order's amount due is reduced by the deposit.
 - The request must include a valid cash drawer (`DRW_ID`) for the store, and the payment line must be complete. Either one missing makes the request fail. If you're unsure which fields to send, ask Rapid Support for a sample payment from your CounterPoint.
+- Card payments can be processed from the practice company if the card processor is set up there, but they're normally tested on live, where the processor is known to work.
 
 ### Shipping Charges
 
-Send shipping as a miscellaneous charge in `PS_DOC_HDR_MISC_CHRG`, using the miscellaneous charge number your CounterPoint is set up to use for shipping (ask your CounterPoint administrator or Rapid Support if you're not sure which one). The charge is added to the order total, and no tax is calculated on it.
+Send shipping as a miscellaneous charge in `PS_DOC_HDR_MISC_CHRG`, using the miscellaneous charge number your CounterPoint is set up to use for shipping (ask your CounterPoint administrator or Rapid Support if you're not sure which one). The charge is added to the total, and no tax is calculated on it. Misc charges save on tickets and orders, but not on quotes or holds.
 
 ```json
 "PS_DOC_HDR_MISC_CHRG": [
@@ -434,6 +561,7 @@ Send shipping as a miscellaneous charge in `PS_DOC_HDR_MISC_CHRG`, using the mis
 | Field | Requirement |
 |---|---|
 | `NAM_TYP` | Required on both `SHIP_TO_CONTACT` and `BILL_TO_CONTACT`. `P` = person, `B` = business. Omitting it on either returns HTTP 500: `Cannot insert the value NULL into column 'NAM_TYP'` |
+| `PS_DOC_LIN_PRICE` | Send it on every line, with `UNIT_PRC`, and keep sending `PRC` on the line. Without it, the line and document totals are calculated from zero |
 | `TAX_COD`, `TAX_OVRD_REAS`, `AUTH_COD`, `RUL_COD` | 10 characters maximum |
 | `CNTRY` | 20 characters maximum. Longer values are rejected |
 | `STATE` | Use the two-letter state abbreviation (for example, `CA`, not `California`) so addresses match existing customer records and duplicates aren't created |
@@ -459,11 +587,15 @@ The API uses standard HTTP status codes and returns detailed error information.
 | Code | Meaning |
 |---|---|
 | 200 | OK — Success |
+| 201 | Created — Record created (for example, a new customer) |
+| 202 | Accepted — Update saved (for example, a price or inventory update) |
 | 400 | Bad Request — Invalid request data |
 | 401 | Unauthorized — Authentication required or invalid |
 | 403 | Forbidden — Insufficient permissions |
 | 404 | Not Found — Resource not found |
 | 500 | Internal Server Error |
+
+> **Note:** Some invalid input (an unknown customer, a bad reason code, an underpaid ticket, a list over the 500-record limit) currently comes back as HTTP 500 instead of 400. A failed document create may also take a document number, leaving a gap in the numbering. Validating data before you send it avoids both.
 
 ---
 
@@ -576,6 +708,23 @@ curl -X GET "https://rapid.cpapi.com/DocumentHistory?StartDate=2026-11-23&EndDat
   -H "x-api-key: YOUR_API_KEY"
 ```
 
+### POST /Customers — Create a Customer
+
+```bash
+curl -X POST "https://rapid.cpapi.com/Customers?workgroupId=101" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "CUST_NAM_TYP": "P",
+    "FST_NAM": "Jane",
+    "LST_NAM": "Sample",
+    "CustomFields": {}
+  }'
+```
+
+A successful call returns HTTP 201 with the new customer, including its `CUST_NO`.
+
 ### POST /Documents — Create a Ticket
 
 ```bash
@@ -605,7 +754,10 @@ curl -X POST "https://rapid.cpapi.com/Documents" \
         "QTY_UNIT": "EACH",
         "IS_TXBL": "Y",
         "UNIT_COST": 162.7644,
-        "USR_ENTD_PRC": "Y"
+        "USR_ENTD_PRC": "Y",
+        "PS_DOC_LIN_PRICE": [
+          { "QTY_PRCD": 1, "UNIT_PRC": 699.0 }
+        ]
       }
     ],
     "PS_DOC_PMT": [
@@ -719,21 +871,43 @@ Store, station, drawer, tax, and pay codes must match your CounterPoint setup. T
 | `CUST_PO_NO` | Customer PO number. Returned on open documents and completed tickets |
 | `REF` | External reference or web order number. Use a unique value so you can check for duplicates |
 | `SHIP_DAT` | Requested ship date |
-| `DOC_TYP` | `O` = Sales order |
+| `DOC_TYP` | `T` = Ticket, `O` = Order, `H` = Hold, `Q` = Quote, `L` = Layaway (not working yet). See [Document Types](#document-types) |
 | `STR_ID` / `STA_ID` / `DRW_ID` | Store, station, and drawer IDs |
 | `USR_ID` | CounterPoint user ID |
+| `SLS_REP` | Sales rep. Defaults to the API user when left out; can't be blank |
 | `TAX_COD` / `TAX_OVRD_REAS` | Tax code and override reason (10 characters max) |
 | `PS_TAX` / `PS_DOC_TAX` | Both required for tax. See [Tax](#tax) |
 | `NAM_TYP` | Required on `BILL_TO_CONTACT` and `SHIP_TO_CONTACT` when you send them. `P` = person, `B` = business |
-| `TKT_DT` | Set to `null` to let CounterPoint assign the ticket date |
+| `TKT_DT` | Set to `null` to let CounterPoint assign the ticket date. A value you send is kept as sent |
 | `REQ_REPRICE` | `Y` recalculates prices on hold-and-recall |
-| `PS_DOC_LIN_PRICE` | Required — allows CounterPoint to calculate correct price fields |
+| `PS_DOC_LIN_PRICE` | Required on every line, with `UNIT_PRC`. Without it, the line saves at $0.00 |
 | `GFC_AUTHED` | Gift card authorized flag |
 | `PROMPT_VAL` | Payment reference or auth number |
 
 ---
 
 ## Section 9: FAQ
+
+### What the API covers
+
+**Does the Rapid CP API return data from custom tables?**
+No. The API reads standard Counterpoint tables only. Custom tables (`USER_` tables), such as a delivery or dispatch table built for your site, aren't returned. Getting that data through the API requires a customization, which we quote separately.
+
+**Does DocumentHistory include custom fields?**
+No. The `GET /DocumentHistory` response returns standard document fields only. Custom fields on completed documents can be added as a customization.
+
+**Can I write or update data through the API?**
+Only through the API's existing functions. Those functions contain the business logic that keeps your Counterpoint data accurate, and the API doesn't allow writes any other way. If you need an update the API doesn't support yet, we can add it as a customization.
+
+**How do I know if the API covers what I need?**
+Before you sign up, send us the data your app or integration needs (tables, fields, and whether you need open documents, completed documents, or both). We'll review it, confirm what the API returns today, and quote anything it doesn't. This review is consulting and is billed at our time and materials (T&M) rates.
+
+**How are API customizations quoted and billed, and what if it doesn't work out?**
+If you need an API customization, we'll work with you to understand the need, then quote it in one of five effort levels, from Extra Small to Extra Large, with a low and high estimate. We progress bill monthly for actual time used, and we won't go past the high estimate without your approval.
+
+If the API ends up not doing what you got it for, or the customizations you'd need cost more than you want to spend, you can cancel the service at any time.
+
+### Connecting and setup
 
 **Why am I getting no records back?**
 Check that you're sending both the `x-api-key` header and a bearer token. Then widen your `StartDate`/`EndDate` range. The field the dates filter on depends on the endpoint (see [About Date Filters](#about-date-filters)), so an empty result can mean no record falls in that window.
@@ -744,20 +918,99 @@ A `https://[server-name]:[port]/` address only works inside your network. Cloud 
 **How do I switch between my practice and live companies?**
 Request a new token using the other company alias in the username. The URL and API key stay the same.
 
-**Why don't I see a completed order in /Documents?**
-Completed tickets move to history. Use `GET /DocumentHistory` with a `StartDate` and `EndDate`.
+**Is there a practice-only API key?**
+No. One key serves both companies, and the company is chosen when you log in.
 
-**Does CounterPoint have a vendor bill or AP voucher?**
-No. CounterPoint has no accounts payable module. Purchase orders and receivings are available through the API, and vendor bills are normally created in your accounting system from the receiving.
+**Can an API update be tested in my practice company before it goes to live?**
+No. One API install serves both companies, so an update changes both at the same time. You can test in your practice company as soon as it's released.
 
-**Can the API create purchase orders?**
-No. The API can read open purchase orders and receivings, and can create purchase requests (`POST /PurchaseRequests`), which are reviewed and converted to purchase orders in CounterPoint.
+**Can an API key or user be limited to certain functions?**
+No. The API doesn't check the CounterPoint user's security on individual endpoints, so any connection can use every write endpoint. See [Permissions](#permissions). Restricting writes by area would be custom work, which we can quote.
+
+**Is there a rate limit?**
+No. There's no call-rate limit. Reads return up to 250 records per page.
+
+**Why did `PageSize=500` return only 250 records?**
+The maximum page size is 250 unless the installation changed it. Larger requests are reduced to the maximum. Read the remaining records with `Page`.
+
+**Does the API keep a log of what changed?**
+No. Your integration should log what it sends and what comes back.
+
+**Do I need an install on every server?**
+Usually not. See [Multi-Site](#multi-site).
+
+### Items, prices and inventory
+
+**How do I pull only active items, or only the items meant for my website?**
+`GET /Items` filters by date range and keyword only. Each item's status (`STAT`) and ecommerce flag (`IS_ECOMM_ITEM`) are returned on every item, so filter on your side. These fields only help if they're kept up to date in CounterPoint.
+
+**What page size should I use to pull my full item catalog?**
+Use the maximum, 250 unless your installation changed it, and page through with `Page`. After the first full pull, use the date filter to pull only items changed since your last sync.
+
+**Can I update prices in bulk?**
+Yes. `PUT /Items` accepts up to 500 items per call, and `PUT /Items/{itemNo}/Prices` accepts up to 500 price records. When updating prices with `PATCH /Items/{itemNo}/Prices`, always send the full price row, including `PRC_1`.
+
+**How do I get the price Counterpoint would charge, including price rules?**
+Use `GET /Items/{itemNo}/CalculatedPrice` with `storeId`, plus `qty`, `unit` or `custNo` as needed. It only reads and doesn't change any price. See [Calculated Price](#calculated-price).
+
+**Why does `promoCode` return an error?**
+It needs a custom stored procedure that is not part of the standard install. Leave the setting out.
+
+**Can I update item costs?**
+Yes. Last cost and standard cost are updated with `PATCH /Items/{itemNo}/Inventory/{locationId}`, one item and location per call. See [Updating Item Cost](#updating-item-cost).
+
+**Why did my cost update not change the average cost?**
+Only last cost and standard cost can be set. Average cost is calculated by Counterpoint.
+
+**Can I change stock quantities?**
+Yes, by posting an inventory adjustment with `POST /InventoryAdjustments`. Each adjustment needs a reason code.
+
+**Should I test bulk changes first?**
+Yes. Run every bulk change in your practice company first and check the results before running it on live.
+
+### Documents and customers
+
+**Can I create draft orders, holds or quotes?**
+Yes. `POST /Documents` creates a ticket, order, hold or quote, depending on `DOC_TYP`. Orders, holds and quotes stay open so staff can review and finalize them in CounterPoint. See [Document Types](#document-types).
+
+**Can I create layaways?**
+Not yet. Layaway creation through the API is failing, and a fix is in progress. Don't create layaways through the API until it's released.
+
+**Can the API convert a quote into an order?**
+No. Read the quote with `GET /Documents/{docId}` and post a new order with the same lines. The quote stays open and needs to be removed in CounterPoint.
+
+**Can I add a misc charge, like a fuel charge, to a quote or hold?**
+No. Misc charges save on tickets and orders, but not on quotes or holds.
+
+**Can I void or delete a document?**
+No. There's no API route to void or delete a document. Do it in CounterPoint.
+
+**Can I post a receiver?**
+No. Receivers are posted in CounterPoint so someone can review them first.
+
+**Why doesn't my document get the price-rule price?**
+Price rules aren't applied when a document is created. Send the price on each line. `GET /Items/{itemNo}/CalculatedPrice` returns the rule price to send.
+
+**Which batch does the API use for documents?**
+The API user's batch, then the workgroup's, then `DEFAULT`. `BAT_ID` in the request isn't used. To use a dedicated batch, assign one to the API user in CounterPoint.
+
+**Why does customer create fail with "Object reference not set to an instance of an object"?**
+The workgroup you sent points to a template customer that doesn't exist. Create the template customer, or clear the template on the workgroup, in CounterPoint. See [Creating Customers](#creating-customers).
+
+**Why does customer create return HTTP 400 for CustomFields?**
+`CustomFields` must be an object (`{}`), not a list.
+
+**Can I update customers?**
+Yes. Use `PATCH /Customers/{CustNo}` for one customer, or `PUT /Customers` or `PUT /2.0/Customers` for up to 500. See [Updating Customers](#updating-customers).
+
+**Why did a customer update create a new customer?**
+`PUT /Customers` creates any customer whose `CUST_NO` does not exist. Check the `CUST_NO` for typos, or use `PATCH /Customers/{CustNo}`, which only updates.
 
 **Can I add a payment to an existing order or layaway?**
 Not currently. Payments can only be included when the document is created.
 
 **Why does my order have zero tax?**
-The API doesn't calculate tax. Make sure you send one `PS_DOC_TAX` row with `TAX_DOC_PART` = `O` and the tax amount, plus `PS_TAX`. See [Tax](#tax).
+The API doesn't calculate tax. Send one `PS_DOC_TAX` row for the document's part (`O` for orders, `S` for tickets) with the tax amount, plus `PS_TAX`. See [Tax](#tax).
 
 **My order failed with a duplicate-key error. Why?**
 Most often this means a totals block was sent. Leave it out; the API builds the totals itself.
@@ -765,11 +1018,24 @@ Most often this means a totals block was sent. Leave it out; the API builds the 
 **Why did my one transaction turn into two documents?**
 Order lines and layaway lines can't be on the same document, so CounterPoint splits them. Send everything as order lines.
 
+**Why don't I see a completed order in /Documents?**
+Completed tickets move to history. Use `GET /DocumentHistory` with a `StartDate` and `EndDate`.
+
+### Purchasing and accounting
+
+**Does CounterPoint have a vendor bill or AP voucher?**
+No. CounterPoint has no accounts payable module. Purchase orders and receivings are available through the API, and vendor bills are normally created in your accounting system from the receiving.
+
+**Can the API create purchase orders?**
+No. The API can read open purchase orders and receivings, and can create purchase requests (`POST /PurchaseRequests`), which are reviewed and converted to purchase orders in CounterPoint.
+
+### Other
+
+**Can I use RunReport or RunExport?**
+These are used by Rapid's report-automation connector and aren't meant for general use.
+
 **Can Rapid add a trigger to copy a field somewhere the API can read it?**
 We don't recommend it. Custom triggers on CounterPoint's own tables aren't supported and can cause problems with CounterPoint updates and posting. Check with Rapid Support first, because the API may already return the field you need (for example, `CUST_PO_NO` is returned on completed tickets when a date range is sent).
-
-**Do I need an install on every server?**
-Usually not. See [Multi-Site](#multi-site).
 
 ---
 
