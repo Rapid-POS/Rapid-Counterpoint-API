@@ -1,6 +1,6 @@
 # Rapid CounterPoint API
 
-**Updated December 18th, 2026**
+**Updated January 4th, 2027 (v2.00.00)**
 
 The Rapid POS CounterPoint API provides access to your NCR CounterPoint retail management system data through a REST API. This API enables integration with mobile applications, third-party systems, and custom solutions.
 
@@ -8,7 +8,7 @@ The Rapid POS CounterPoint API provides access to your NCR CounterPoint retail m
 
 ## Overview
 
-The Rapid CounterPoint API exposes your NCR CounterPoint data through a standard REST interface. External systems can read items, customers, documents, inventory, and purchasing data, and can create and update items, customers, documents, prices, costs, and inventory adjustments. See [What the API Can and Can't Do](#what-the-api-can-and-cant-do) for the full list. All endpoints require both an API key and valid CounterPoint user credentials.
+The Rapid CounterPoint API exposes your NCR CounterPoint data through a standard REST interface. External systems can read items, customers, documents, inventory, and purchasing data, and can create and update items, customers, documents, prices, costs, inventory adjustments, and inventory transfers. See [What the API Can and Can't Do](#what-the-api-can-and-cant-do) for the full list. All endpoints require both an API key and valid CounterPoint user credentials.
 
 **Minimum System Requirements:**
 
@@ -121,6 +121,34 @@ curl -X GET "https://rapid.cpapi.com/Items" \
 ### Permissions
 
 The API key and the CounterPoint user's security do not limit which endpoints a connection can use. Any connection with a valid key and login can call every read and write endpoint. Control access by who you give the API key and CounterPoint login to, for example by giving a developer a login for your practice company only. If you need writes limited to specific areas (documents, prices, inventory), contact Rapid Support for a quote.
+
+> **Note:** A wrong password returns HTTP 401 Unauthorized. Signing in as a CounterPoint user with no password also returns HTTP 401.
+
+### Device Identification Headers
+
+You can identify the calling device with four optional request headers. They work with both Bearer and Basic authentication.
+
+| Header | Description |
+|---|---|
+| `X-Device-Id` | Device ID |
+| `X-Device-Name` | Device name |
+| `X-Device-Serial` | Device serial number |
+| `X-Device-Imei` | Device IMEI |
+
+- Each value is kept to printable ASCII, with a maximum of 64 characters. Missing headers are skipped.
+- On database writes, the API sets two SQL Server `SESSION_CONTEXT` keys that audit triggers can read: `RAPID_USER` (the signed-in user) and `RAPID_DEVICE`. Each is limited to 128 characters. These keys require SQL Server 2016 or later.
+- Audit triggers that read these keys are set up separately. Contact Rapid Support if you need them.
+
+```http
+GET /Documents?documentType=O HTTP/1.1
+Authorization: Bearer <access token>
+X-Device-Id: c58e8ec12eea2f0f
+X-Device-Name: Device_236
+X-Device-Serial: 24136524700027
+X-Device-Imei: 356466670266967
+```
+
+Resulting `RAPID_DEVICE` value: `Device_236 [c58e8ec12eea2f0f] sn=24136524700027 imei=356466670266967`
 
 ---
 
@@ -267,7 +295,7 @@ while (hasMoreData) {
 | Item costs (last cost and standard cost, per location) | Yes | Yes, one item and location per call. Average cost can't be set |
 | Customers | Yes | Yes, one at a time or up to 500 per call |
 | Documents (tickets, orders, holds, quotes) | Yes | Create |
-| Layaways | Yes | Create is not working yet (fix in progress) |
+| Layaways | Yes | Create. See [Creating Layaways](#creating-layaways) |
 | Completed tickets (history) | Yes | No |
 | Inventory quantities | Yes | Through inventory adjustments |
 | Inventory adjustments | Yes (history) | Create |
@@ -277,9 +305,10 @@ while (hasMoreData) {
 | Purchase requests | — | Create |
 | Purchase orders | Open POs only | No |
 | Receivings | Yes | No. Receivers are posted in CounterPoint |
-| Inventory transfers (history) | Yes | No |
+| Inventory transfers | Yes (history) | Create (transfer out). See [Creating Transfers](#creating-transfers) |
 | Converting a quote into an order or layaway | — | Not supported |
-| Voiding or deleting a document | — | Not supported |
+| Voiding a quote | — | Yes. Open quotes only, and it can't be undone |
+| Voiding or deleting other documents (tickets, orders, holds, layaways) | — | Not supported |
 | Adding a payment to an existing open document | — | Not supported |
 | Vouchers / accounts payable | — | Not supported (CounterPoint has no AP module) |
 | Landed cost | — | Not supported |
@@ -325,9 +354,10 @@ Need something that isn't supported? Contact Rapid Support to request an enhance
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/Documents` | Get open documents with filtering and pagination |
+| GET | `/Documents` | Get open documents with filtering and pagination. With `documentType=O`, returns open orders only. See [Order List](#order-list) |
 | GET | `/Documents/{docId}` | Get specific open document |
 | POST | `/Documents` | Create new document. See [Document Types](#document-types) |
+| DELETE | `/Documents/Quotes?ticketNumber={number}` | Permanently void an open quote. See [Voiding Quotes](#voiding-quotes) |
 | PUT | `/DocumentsOM` | Update status and quantities on an existing document. Totals are not recalculated |
 | GET | `/DocumentHistory` | Get completed tickets. Always send `StartDate` and `EndDate` (filters on ticket date) |
 
@@ -338,6 +368,7 @@ Need something that isn't supported? Contact Rapid Support to request an enhance
 | GET | `/ItemInventory` | Get inventory levels with pagination |
 | GET | `/ItemPrices` | Get pricing information |
 | POST | `/InventoryAdjustments` | Change stock quantities by posting an inventory adjustment. Each adjustment needs a reason code |
+| POST | `/TransferOut?workgroupId={workgroupId}` | Create an inventory transfer out. `workgroupId` is optional. See [Creating Transfers](#creating-transfers) |
 | GET | `/InventoryAdjustmentHistory` | Get inventory adjustment history, filtered by event date |
 | GET | `/TransferHistory` | Get received (posted) inventory transfers, filtered by event date. Send `StartDate` and `EndDate`; with no dates, the range defaults to the current moment and typically returns nothing |
 
@@ -405,6 +436,42 @@ Example: `GET /Items/10000/CalculatedPrice?qty=2&storeId=01`
 
 To change prices, use `PATCH` or `POST /Items/{itemNo}/Prices`. Sending a price for a dimension that has no price row does not create a row. The call returns 202 and changes the item's own price instead.
 
+### Creating Transfers
+
+`POST /TransferOut` creates an inventory transfer out. Add `workgroupId` to the query to choose the workgroup used for the transfer number. Without it, the signed-in user's workgroup is used.
+
+```json
+POST /TransferOut?workgroupId=1
+{
+  "XFER_NO": "(AUTO-ASSIGN)",
+  "FROM_LOC_ID": "MAIN",
+  "TO_LOC_ID": "STORE2",
+  "IM_XFER_OUT_LIN": [
+    {
+      "ITEM_NO": "10001",
+      "XFER_QTY": 2,
+      "XFER_UNIT": "EACH",
+      "IM_XFER_OUT_SER": [],
+      "IM_XFER_OUT_CELL": []
+    }
+  ]
+}
+```
+
+A successful call returns HTTP 200 with the saved transfer header, including the assigned `XFER_NO` and `BAT_ID`:
+
+```json
+{ "XFER_NO": "100245", "BAT_ID": "BATCH1", "FROM_LOC_ID": "MAIN", "TO_LOC_ID": "STORE2" }
+```
+
+The request is checked before a transfer number is used. It returns HTTP 400 when:
+
+- The body, `FROM_LOC_ID`, `TO_LOC_ID`, or lines are missing.
+- A location doesn't exist, or the From and To locations are the same.
+- An item or unit is unknown, or the unit isn't assigned to the item.
+- A line or cell quantity is negative (zero is allowed).
+- A serial number is unknown, not at the From location, or not available.
+
 ### Creating Customers
 
 - Send `workgroupId` in the query. Each workgroup in CounterPoint can point to a **template customer** that new customers are copied from. If the workgroup names a template customer that doesn't exist, the call fails with "Object reference not set to an instance of an object." Create the template customer, or clear the template on the workgroup, in CounterPoint.
@@ -453,16 +520,65 @@ To change prices, use `PATCH` or `POST /Items/{itemNo}/Prices`. Sending a price 
 | `O` | Order |
 | `H` | Hold |
 | `Q` | Quote |
-| `L` | Layaway. Not working yet; a fix is in progress. Don't create layaways through the API until it's released |
+| `L` | Layaway. See [Creating Layaways](#creating-layaways) |
 
 Orders, holds, and quotes stay open in CounterPoint, so staff can review and finalize them there.
 
-- **Converting a quote:** there's no call that converts a quote into an order or layaway. Read the quote with `GET /Documents/{docId}` and post a new order with the same lines. The original quote stays open and needs to be removed in CounterPoint.
+- **Converting a quote:** there's no call that converts a quote into an order or layaway. Read the quote with `GET /Documents/{docId}`, post a new order with the same lines, then remove the quote with `DELETE /Documents/Quotes`.
 - **Misc charges:** misc charges (such as shipping or a fuel charge) save on tickets and orders, but not on quotes or holds.
-- **Voiding or deleting:** there's no API route to void or delete a document. Remove test documents in CounterPoint.
+- **Voiding or deleting:** open quotes can be voided with `DELETE /Documents/Quotes`. Other document types can't be voided or deleted through the API. Do that in CounterPoint.
 - **Prices:** price rules aren't applied when a document is created, so send the price on each line. `GET /Items/{itemNo}/CalculatedPrice` returns the rule price to send. See [Calculated Price](#calculated-price).
 - **Batch:** `BAT_ID` in the request isn't used. The API uses the user's batch, then the workgroup's, then `DEFAULT`. To use a dedicated batch, assign one to the API user in CounterPoint.
 - **Sales rep:** `SLS_REP` defaults to the API user when it's left out. You can send a valid `SLS_REP`, but it can't be blank.
+
+### Creating Layaways
+
+Layaway requests (`DOC_TYP` = `L`) are checked before anything is saved or a document number is used. A request that breaks these rules returns HTTP 400:
+
+| Field | Rule |
+|---|---|
+| `PS_DOC_LIN[].LIN_TYP` | Must be `L` |
+| `PS_DOC_HDR_MISC_CHRG[].TOT_TYP` | Must not be `O` (use `L`) |
+| `PS_DOC_TAX[].TAX_DOC_PART` | Must not be `O` (use `L`) |
+
+For tax on a layaway, send `PS_TAX` with `LWY_TAX_AMT` and `LWY_NORM_TAX_AMT`, and one `PS_DOC_TAX` row with `TAX_DOC_PART` = `L`. A payment line isn't required. The minimum due comes from the store's layaway deposit settings in CounterPoint (`MIN_LWY_DEP_AMT` and `MIN_LWY_DEP_PCT`), not from the request.
+
+Example error when a line has the wrong type:
+
+```json
+{
+  "ErrorCode": "ERROR_INVALID_REQUEST_DATA",
+  "ERROR_DESCRIPTION": "A layaway accepts only line type \"L\". The line for item 10001 has line type \"F\". (Parameter 'PS_DOC_LIN.LIN_TYP')"
+}
+```
+
+### Voiding Quotes
+
+`DELETE /Documents/Quotes?ticketNumber={number}` permanently removes an open quote, the same as Delete Quote on CounterPoint's Recall Quote screen. It can't be undone. URL-encode numbers that contain spaces (`%20`) or slashes (`%2F`).
+
+```http
+DELETE /Documents/Quotes?ticketNumber=Q-10045
+```
+
+Response (HTTP 200):
+
+```json
+{ "DOC_ID": 123456, "TKT_NO": "Q-10045" }
+```
+
+| Case | Status | `ERROR_DESCRIPTION` |
+|---|---|---|
+| Blank number | 400 | A quote number is required. |
+| Unknown number (including a quote already voided or recalled) | 404 | Quote Q-10045 was not found. |
+| Not a quote | 400 | Document Q-10045 is not a quote. |
+| Number shared by several quotes | 400 | More than one quote has the number Q-10045. Nothing was removed. |
+| Quote has a payment | 400 | Quote Q-10045 has a payment and cannot be voided. |
+
+### Order List
+
+`GET /Documents?documentType=O` returns only open orders (document status `O`) that have at least one line, sorted newest first (`DOC_ID` descending). The filter is applied before paging, and the default page size is 50.
+
+Each order header includes `_IS_LOCKED`, which shows whether the order is open somewhere else. When `_LOCK_STATUS_UNAVAILABLE` is `true`, the lock check failed or took longer than 3 seconds, so treat `_IS_LOCKED` as unknown.
 
 ### Orders vs. Layaways
 
@@ -512,6 +628,7 @@ The API **does not calculate tax.** It saves the tax amounts you send. Every doc
 |---|---|---|
 | Order | `TAX_DOC_PART` = `O`, with `TAX_AMT`, `NORM_TAX_AMT`, `AUTH_COD`, `RUL_COD` | `ORD_TAX_AMT`, `ORD_NORM_TAX_AMT` |
 | Ticket | `TAX_DOC_PART` = `S`, with `TAX_AMT`, `NORM_TAX_AMT`, `AUTH_COD`, `RUL_COD` | `SAL_TAX_AMT`, `SAL_NORM_TAX_AMT` |
+| Layaway | `TAX_DOC_PART` = `L`, with `TAX_AMT`, `NORM_TAX_AMT`, `AUTH_COD`, `RUL_COD` | `LWY_TAX_AMT`, `LWY_NORM_TAX_AMT` |
 
 `PS_DOC_TAX` sets the tax amount stored on the document. `PS_TAX` sets the tax override flag. `PS_TAX` is request-only: it doesn't come back as its own key in responses. The tax shows in `PS_DOC_TAX` and the header totals.
 
@@ -590,12 +707,12 @@ The API uses standard HTTP status codes and returns detailed error information.
 | 201 | Created — Record created (for example, a new customer) |
 | 202 | Accepted — Update saved (for example, a price or inventory update) |
 | 400 | Bad Request — Invalid request data |
-| 401 | Unauthorized — Authentication required or invalid |
+| 401 | Unauthorized — Authentication required or invalid, including a wrong password or a user with no password |
 | 403 | Forbidden — Insufficient permissions |
 | 404 | Not Found — Resource not found |
 | 500 | Internal Server Error |
 
-> **Note:** Some invalid input (an unknown customer, a bad reason code, an underpaid ticket, a list over the 500-record limit) currently comes back as HTTP 500 instead of 400. A failed document create may also take a document number, leaving a gap in the numbering. Validating data before you send it avoids both.
+> **Note:** An unknown `USR_ID` or gift card code on `POST /Documents` returns HTTP 400, for example `Value does not exist: JSMITH (Parameter 'USR_ID')`. Some other invalid input (an unknown customer, a bad reason code, an underpaid ticket, a list over the 500-record limit) currently comes back as HTTP 500 instead of 400. A failed document create may also take a document number, leaving a gap in the numbering. Validating data before you send it avoids both.
 
 ---
 
@@ -871,9 +988,9 @@ Store, station, drawer, tax, and pay codes must match your CounterPoint setup. T
 | `CUST_PO_NO` | Customer PO number. Returned on open documents and completed tickets |
 | `REF` | External reference or web order number. Use a unique value so you can check for duplicates |
 | `SHIP_DAT` | Requested ship date |
-| `DOC_TYP` | `T` = Ticket, `O` = Order, `H` = Hold, `Q` = Quote, `L` = Layaway (not working yet). See [Document Types](#document-types) |
+| `DOC_TYP` | `T` = Ticket, `O` = Order, `H` = Hold, `Q` = Quote, `L` = Layaway. See [Document Types](#document-types) |
 | `STR_ID` / `STA_ID` / `DRW_ID` | Store, station, and drawer IDs |
-| `USR_ID` | CounterPoint user ID |
+| `USR_ID` | CounterPoint user ID. An unknown user returns HTTP 400 |
 | `SLS_REP` | Sales rep. Defaults to the API user when left out; can't be blank |
 | `TAX_COD` / `TAX_OVRD_REAS` | Tax code and override reason (10 characters max) |
 | `PS_TAX` / `PS_DOC_TAX` | Both required for tax. See [Tax](#tax) |
@@ -933,6 +1050,12 @@ No. There's no call-rate limit. Reads return up to 250 records per page.
 **Why did `PageSize=500` return only 250 records?**
 The maximum page size is 250 unless the installation changed it. Larger requests are reduced to the maximum. Read the remaining records with `Page`.
 
+**Why am I getting HTTP 401 when my integration worked before?**
+The password check was corrected in v2.00.00. A wrong password used to be accepted for an existing user, and now it returns HTTP 401. Check that your integration sends the correct password. Signing in as a user with no password also returns HTTP 401 (it used to return HTTP 400).
+
+**Can I identify which device made a change?**
+Yes. Send the optional `X-Device-Id`, `X-Device-Name`, `X-Device-Serial` and `X-Device-Imei` headers. See [Device Identification Headers](#device-identification-headers).
+
 **Does the API keep a log of what changed?**
 No. Your integration should log what it sends and what comes back.
 
@@ -965,6 +1088,12 @@ Only last cost and standard cost can be set. Average cost is calculated by Count
 **Can I change stock quantities?**
 Yes, by posting an inventory adjustment with `POST /InventoryAdjustments`. Each adjustment needs a reason code.
 
+**Can I create an inventory transfer?**
+Yes, with `POST /TransferOut`. See [Creating Transfers](#creating-transfers).
+
+**Why was my transfer rejected with HTTP 400?**
+The request is checked before a transfer number is used. Check the locations, items, units, quantities and serial numbers against the rules in [Creating Transfers](#creating-transfers).
+
 **Should I test bulk changes first?**
 Yes. Run every bulk change in your practice company first and check the results before running it on live.
 
@@ -974,16 +1103,28 @@ Yes. Run every bulk change in your practice company first and check the results 
 Yes. `POST /Documents` creates a ticket, order, hold or quote, depending on `DOC_TYP`. Orders, holds and quotes stay open so staff can review and finalize them in CounterPoint. See [Document Types](#document-types).
 
 **Can I create layaways?**
-Not yet. Layaway creation through the API is failing, and a fix is in progress. Don't create layaways through the API until it's released.
+Yes. Every line must be line type `L`, and misc charge and tax rows must use `L`, not `O`. A request that breaks these rules returns HTTP 400 before anything is saved. See [Creating Layaways](#creating-layaways).
+
+**Can I void a quote?**
+Yes. `DELETE /Documents/Quotes?ticketNumber={number}` permanently removes an open quote. It can't be undone. See [Voiding Quotes](#voiding-quotes).
 
 **Can the API convert a quote into an order?**
-No. Read the quote with `GET /Documents/{docId}` and post a new order with the same lines. The quote stays open and needs to be removed in CounterPoint.
+No. Read the quote with `GET /Documents/{docId}`, post a new order with the same lines, then remove the quote with `DELETE /Documents/Quotes`.
 
 **Can I add a misc charge, like a fuel charge, to a quote or hold?**
 No. Misc charges save on tickets and orders, but not on quotes or holds.
 
 **Can I void or delete a document?**
-No. There's no API route to void or delete a document. Do it in CounterPoint.
+Open quotes can be voided with `DELETE /Documents/Quotes`. Tickets, orders, holds and layaways can't be voided or deleted through the API. Do that in CounterPoint.
+
+**Why don't I see all my orders in `GET /Documents?documentType=O`?**
+The order list returns only open orders that have at least one line, newest first. See [Order List](#order-list).
+
+**What does `_LOCK_STATUS_UNAVAILABLE` mean on an order?**
+When it's `true`, the API couldn't check in time whether the order is locked, so treat `_IS_LOCKED` as unknown.
+
+**Why does `POST /Documents` return "Value does not exist"?**
+The `USR_ID` or gift card code in the request doesn't exist in CounterPoint. Check the value named in the message.
 
 **Can I post a receiver?**
 No. Receivers are posted in CounterPoint so someone can review them first.
@@ -1010,7 +1151,7 @@ Yes. Use `PATCH /Customers/{CustNo}` for one customer, or `PUT /Customers` or `P
 Not currently. Payments can only be included when the document is created.
 
 **Why does my order have zero tax?**
-The API doesn't calculate tax. Send one `PS_DOC_TAX` row for the document's part (`O` for orders, `S` for tickets) with the tax amount, plus `PS_TAX`. See [Tax](#tax).
+The API doesn't calculate tax. Send one `PS_DOC_TAX` row for the document's part (`O` for orders, `S` for tickets, `L` for layaways) with the tax amount, plus `PS_TAX`. See [Tax](#tax).
 
 **My order failed with a duplicate-key error. Why?**
 Most often this means a totals block was sent. Leave it out; the API builds the totals itself.
