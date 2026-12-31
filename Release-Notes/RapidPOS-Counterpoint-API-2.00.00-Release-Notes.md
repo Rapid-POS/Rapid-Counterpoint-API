@@ -1,6 +1,6 @@
 # Rapid CP API v2.00.00 Release Notes
 
-**Release Date:** {{Month Day, Year}}
+**Release Date:** January 4th 2027
 
 _Corrected Basic authentication, stricter layaway and transfer-out validation, a new endpoint for voiding quotes, device identification headers, and order list fixes._
 
